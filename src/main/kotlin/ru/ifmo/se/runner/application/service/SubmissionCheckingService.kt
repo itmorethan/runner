@@ -72,10 +72,9 @@ class SubmissionCheckingService(
         return heartbeatExecutor.scheduleAtFixedRate(
             {
                 if (active && Instant.now().isBefore(deadline)) {
-                    active =
-                        runCatching {
-                            queueService.renewLease(submissionId, leaseToken, leaseSettings.ttl)
-                        }.getOrDefault(false)
+                    runCatching {
+                        queueService.renewLease(submissionId, leaseToken, leaseSettings.ttl)
+                    }.onSuccess { active = it }
                 }
             },
             intervalMs,
