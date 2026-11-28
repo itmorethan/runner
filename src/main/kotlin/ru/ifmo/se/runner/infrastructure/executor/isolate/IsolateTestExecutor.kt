@@ -5,13 +5,18 @@ import ru.ifmo.se.runner.application.dto.TestExecutionContext
 import ru.ifmo.se.runner.application.dto.TestExecutionResult
 import ru.ifmo.se.runner.application.port.out.TestExecutor
 import ru.ifmo.se.runner.domain.model.SubmissionVerdict
-import java.util.concurrent.atomic.AtomicInteger
+import ru.ifmo.se.runner.infrastructure.RunnerProperties
+import java.util.concurrent.ArrayBlockingQueue
 
 @Component
 class IsolateTestExecutor(
     private val commandRunner: IsolateCommandRunner,
+    runnerProperties: RunnerProperties,
 ) : TestExecutor {
-    private val boxIdCounter = AtomicInteger(0)
+    private val availableBoxIds =
+        ArrayBlockingQueue<Int>(runnerProperties.concurrency).apply {
+            addAll(0 until runnerProperties.concurrency)
+        }
 
     override fun execute(context: TestExecutionContext): TestExecutionResult =
         withBox { boxId, boxPath ->
@@ -100,14 +105,25 @@ class IsolateTestExecutor(
         }
 
     private inline fun <T> withBox(block: (Int, String) -> T): T? {
-        val boxId = (boxIdCounter.getAndIncrement() % 1000).coerceAtLeast(0)
-        val init = commandRunner.execute(listOf("--box-id=$boxId", "--init"))
-        if (init.exitCode != 0) return null
+        val boxId = availableBoxIds.take()
         return try {
-            block(boxId, init.stdout.trim())
+            val init = initBox(boxId)
+            if (init.exitCode != 0) return null
+            try {
+                block(boxId, init.stdout.trim())
+            } finally {
+                commandRunner.execute(listOf("--box-id=$boxId", "--cleanup"))
+            }
         } finally {
-            commandRunner.execute(listOf("--box-id=$boxId", "--cleanup"))
+            availableBoxIds.put(boxId)
         }
+    }
+
+    private fun initBox(boxId: Int): CommandResult {
+        val init = commandRunner.execute(listOf("--box-id=$boxId", "--init"))
+        if (init.exitCode == 0) return init
+        commandRunner.execute(listOf("--box-id=$boxId", "--cleanup"))
+        return commandRunner.execute(listOf("--box-id=$boxId", "--init"))
     }
 
     private fun String.normalize() = trim().replace("\r\n", "\n")
