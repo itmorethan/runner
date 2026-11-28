@@ -17,6 +17,7 @@ spring:
         format_sql: true
 
 runner:
+  concurrency: 4
   isolate:
     command-timeout-ms: 60000
   lease:
