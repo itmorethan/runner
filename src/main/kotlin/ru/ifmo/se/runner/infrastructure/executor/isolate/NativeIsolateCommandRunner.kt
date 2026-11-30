@@ -20,10 +20,21 @@ class NativeIsolateCommandRunner(
         boxPath: String,
         filename: String,
         content: ByteArray,
-    ) = File(boxPath, filename).writeBytes(content)
+    ) {
+        val targetDir = if (File(boxPath, "box").isDirectory) File(boxPath, "box") else File(boxPath)
+        File(targetDir, filename).writeBytes(content)
+    }
 
     override fun readFileFromBox(
         boxPath: String,
         filename: String,
-    ): ByteArray? = File(boxPath, filename).takeIf { it.exists() }?.readBytes()
+    ): ByteArray? {
+        val fileInRoot = File(boxPath, filename)
+        val fileInBox = File(File(boxPath, "box"), filename)
+        return when {
+            fileInRoot.exists() -> fileInRoot.readBytes()
+            fileInBox.exists() -> fileInBox.readBytes()
+            else -> null
+        }
+    }
 }

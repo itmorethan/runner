@@ -23,7 +23,8 @@ class DockerIsolateCommandRunner(
         filename: String,
         content: ByteArray,
     ) {
-        val process = ProcessBuilder("docker", "exec", "-i", containerName, "sh", "-c", "cat > '$boxPath/$filename'").start()
+        val targetDir = if (boxPath.endsWith("/box")) boxPath else "$boxPath/box"
+        val process = ProcessBuilder("docker", "exec", "-i", containerName, "sh", "-c", "cat > '$targetDir/$filename'").start()
         process.outputStream.use { it.write(content) }
         check(process.awaitCompletion()) { "Timed out writing file to isolate box" }
     }
@@ -32,7 +33,8 @@ class DockerIsolateCommandRunner(
         boxPath: String,
         filename: String,
     ): ByteArray? {
-        val process = ProcessBuilder("docker", "exec", "-i", containerName, "cat", "$boxPath/$filename").start()
+        val script = "cat '$boxPath/$filename' 2>/dev/null || cat '$boxPath/box/$filename' 2>/dev/null"
+        val process = ProcessBuilder("docker", "exec", "-i", containerName, "sh", "-c", script).start()
         val bytes = CompletableFuture.supplyAsync { process.inputStream.use { it.readAllBytes() } }
         return if (process.awaitCompletion() && process.exitValue() == 0) bytes.get() else null
     }
