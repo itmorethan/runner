@@ -41,6 +41,7 @@ class IsolateTestExecutor(
                 "--box-id=$boxId",
                 "--processes=10",
                 "--wall-time=30",
+                "--stack=65536",
                 "--meta=$boxPath/compile_meta.txt",
                 "--run",
                 "--",
@@ -56,6 +57,7 @@ class IsolateTestExecutor(
         val runCmd = context.language.runCommand.split("\\s+".toRegex())
         val timeLimitSec = (context.timeLimit.toDouble() / 1000.0).coerceAtLeast(0.1)
         val memoryLimitKb = context.memoryLimit * 1024
+        val addressSpaceLimitKb = maxOf(memoryLimitKb, 524288)
         var maxTimeMs = 0
         var maxMemoryKb = 0
 
@@ -66,7 +68,8 @@ class IsolateTestExecutor(
                     "--box-id=$boxId",
                     "--time=$timeLimitSec",
                     "--wall-time=${timeLimitSec * 2}",
-                    "--mem=$memoryLimitKb",
+                    "--mem=$addressSpaceLimitKb",
+                    "--stack=65536",
                     "--meta=$boxPath/$metaFile",
                     "--run",
                     "--",
@@ -82,7 +85,7 @@ class IsolateTestExecutor(
             maxTimeMs = maxOf(maxTimeMs, (meta.time * 1000).toInt())
             maxMemoryKb = maxOf(maxMemoryKb, meta.memoryKb)
 
-            val verdict = resolveVerdict(meta, result.stdout, test.expectedOutput)
+            val verdict = resolveVerdict(meta, result.stdout, test.expectedOutput, memoryLimitKb)
             if (verdict != null) {
                 return TestExecutionResult(verdict, maxTimeMs, maxMemoryKb)
             }
@@ -95,10 +98,11 @@ class IsolateTestExecutor(
         meta: IsolateMeta,
         stdout: String,
         expected: ByteArray,
+        memoryLimitKb: Int,
     ): SubmissionVerdict? =
         when {
             meta.status == "TO" -> SubmissionVerdict.TIME_LIMIT
-            meta.status == "MO" -> SubmissionVerdict.MEMORY_LIMIT
+            meta.status == "MO" || meta.memoryKb > memoryLimitKb -> SubmissionVerdict.MEMORY_LIMIT
             meta.status in setOf("RE", "SG") || meta.exitCode != 0 -> SubmissionVerdict.RUNTIME_ERROR
             stdout.normalize() != expected.normalize() -> SubmissionVerdict.WRONG_ANSWER
             else -> null
