@@ -19,7 +19,7 @@ class CurrentRunnerServerProviderImpl(
 
     @PostConstruct
     @Transactional
-    fun register() {
+    fun register(): RunnerServerId {
         val ip = resolveLocalIp()
         val server =
             runnerServerRepository.findByIp(ip) ?: run {
@@ -31,10 +31,12 @@ class CurrentRunnerServerProviderImpl(
                 runnerServerRepository.save(newServer)
             }
         currentServerId = server.id
+        return server.id
     }
 
+    @Transactional
     override fun getCurrentServerId(): RunnerServerId =
-        currentServerId ?: throw IllegalStateException("Current runner server is not initialized yet.")
+        currentServerId?.takeIf { runnerServerRepository.findById(it) != null } ?: register()
 
     private fun resolveLocalIp(): String =
         try {
