@@ -7,6 +7,7 @@ data class IsolateMeta(
     val exitCode: Int = 0,
     val status: String? = null,
     val message: String? = null,
+    val oomKilled: Boolean = false,
 ) {
     companion object {
         fun parse(metaContent: String): IsolateMeta {
@@ -28,6 +29,7 @@ data class IsolateMeta(
                 exitCode = map["exitcode"]?.toIntOrNull() ?: 0,
                 status = map["status"],
                 message = map["message"],
+                oomKilled = map["cg-oom-killed"] == "1",
             )
         }
     }
