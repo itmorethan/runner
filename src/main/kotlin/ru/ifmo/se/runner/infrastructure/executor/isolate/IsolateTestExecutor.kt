@@ -35,17 +35,14 @@ class IsolateTestExecutor(
         boxPath: String,
         command: String?,
     ): Boolean {
-        if (command == null) return true
+        if (command.isNullOrBlank()) return true
         val args =
             listOf(
                 "--box-id=$boxId",
-                "--processes=10",
+                "--cg",
                 "--wall-time=30",
-                "--stack=65536",
                 "--meta=$boxPath/compile_meta.txt",
-                "--run",
-                "--",
-            ) + command.split("\\s+".toRegex())
+            ) + COMMON_RUN_ARGS + listOf("--run", "--") + command.trim().split("\\s+".toRegex())
         return commandRunner.execute(args).exitCode == 0
     }
 
@@ -54,10 +51,12 @@ class IsolateTestExecutor(
         boxPath: String,
         context: TestExecutionContext,
     ): TestExecutionResult {
-        val runCmd = context.language.runCommand.split("\\s+".toRegex())
+        val runCmd =
+            context.language.runCommand
+                .trim()
+                .split("\\s+".toRegex())
         val timeLimitSec = (context.timeLimit.toDouble() / 1000.0).coerceAtLeast(0.1)
         val memoryLimitKb = context.memoryLimit * 1024
-        val addressSpaceLimitKb = maxOf(memoryLimitKb, 524288)
         var maxTimeMs = 0
         var maxMemoryKb = 0
 
@@ -66,14 +65,12 @@ class IsolateTestExecutor(
             val args =
                 listOf(
                     "--box-id=$boxId",
+                    "--cg",
                     "--time=$timeLimitSec",
                     "--wall-time=${timeLimitSec * 2}",
-                    "--mem=$addressSpaceLimitKb",
-                    "--stack=65536",
+                    "--cg-mem=$memoryLimitKb",
                     "--meta=$boxPath/$metaFile",
-                    "--run",
-                    "--",
-                ) + runCmd
+                ) + COMMON_RUN_ARGS + listOf("--run", "--") + runCmd
 
             val result = commandRunner.execute(args, stdin = test.input)
             val meta =
@@ -102,7 +99,7 @@ class IsolateTestExecutor(
     ): SubmissionVerdict? =
         when {
             meta.status == "TO" -> SubmissionVerdict.TIME_LIMIT
-            meta.status == "MO" || meta.memoryKb > memoryLimitKb -> SubmissionVerdict.MEMORY_LIMIT
+            meta.oomKilled || meta.status == "MO" || meta.memoryKb > memoryLimitKb -> SubmissionVerdict.MEMORY_LIMIT
             meta.status in setOf("RE", "SG") || meta.exitCode != 0 -> SubmissionVerdict.RUNTIME_ERROR
             stdout.normalize() != expected.normalize() -> SubmissionVerdict.WRONG_ANSWER
             else -> null
@@ -116,7 +113,7 @@ class IsolateTestExecutor(
             try {
                 block(boxId, init.stdout.trim())
             } finally {
-                commandRunner.execute(listOf("--box-id=$boxId", "--cleanup"))
+                commandRunner.execute(listOf("--box-id=$boxId", "--cg", "--cleanup"))
             }
         } finally {
             availableBoxIds.put(boxId)
@@ -124,13 +121,25 @@ class IsolateTestExecutor(
     }
 
     private fun initBox(boxId: Int): CommandResult {
-        val init = commandRunner.execute(listOf("--box-id=$boxId", "--init"))
+        val init = commandRunner.execute(listOf("--box-id=$boxId", "--cg", "--init"))
         if (init.exitCode == 0) return init
-        commandRunner.execute(listOf("--box-id=$boxId", "--cleanup"))
-        return commandRunner.execute(listOf("--box-id=$boxId", "--init"))
+        commandRunner.execute(listOf("--box-id=$boxId", "--cg", "--cleanup"))
+        return commandRunner.execute(listOf("--box-id=$boxId", "--cg", "--init"))
     }
 
     private fun String.normalize() = trim().replace("\r\n", "\n")
 
     private fun ByteArray.normalize() = toString(Charsets.UTF_8).normalize()
+
+    private companion object {
+        private val COMMON_RUN_ARGS =
+            listOf(
+                "--processes=64",
+                "--fsize=65536",
+                "--stack=65536",
+                "--dir=/etc/alternatives:maybe",
+                "--env=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "--env=HOME=/tmp",
+            )
+    }
 }
