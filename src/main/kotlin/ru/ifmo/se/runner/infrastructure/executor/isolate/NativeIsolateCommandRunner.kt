@@ -21,8 +21,7 @@ class NativeIsolateCommandRunner(
         filename: String,
         content: ByteArray,
     ) {
-        val targetDir = if (File(boxPath, "box").isDirectory) File(boxPath, "box") else File(boxPath)
-        File(targetDir, filename).writeBytes(content)
+        File(boxDir(boxPath), filename).writeBytes(content)
     }
 
     override fun readFileFromBox(
@@ -37,4 +36,16 @@ class NativeIsolateCommandRunner(
             else -> null
         }
     }
+
+    override fun copyBoxContents(
+        sourceBoxPath: String,
+        targetBoxPath: String,
+    ) {
+        val src = boxDir(sourceBoxPath).path
+        val dst = boxDir(targetBoxPath).path
+        val result = runCommand(listOf("sh", "-c", "cp -a '$src/.' '$dst/' && chmod -R a+rX '$dst'"), stdin = null)
+        check(result.exitCode == 0) { "Failed to copy files between isolate boxes: ${result.stderr}" }
+    }
+
+    private fun boxDir(boxPath: String) = if (File(boxPath, "box").isDirectory) File(boxPath, "box") else File(boxPath)
 }

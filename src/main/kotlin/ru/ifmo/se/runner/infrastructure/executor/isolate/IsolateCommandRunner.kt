@@ -16,4 +16,9 @@ interface IsolateCommandRunner {
         boxPath: String,
         filename: String,
     ): ByteArray?
+
+    fun copyBoxContents(
+        sourceBoxPath: String,
+        targetBoxPath: String,
+    )
 }
