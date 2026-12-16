@@ -13,43 +13,73 @@ class IsolateTestExecutor(
     private val commandRunner: IsolateCommandRunner,
     runnerProperties: RunnerProperties,
 ) : TestExecutor {
-    private val availableBoxIds =
+    private val availableSlots =
         ArrayBlockingQueue<Int>(runnerProperties.concurrency).apply {
             addAll(0 until runnerProperties.concurrency)
         }
 
-    override fun execute(context: TestExecutionContext): TestExecutionResult =
-        withBox { boxId, boxPath ->
-            val lang = context.language
-            commandRunner.writeFileToBox(boxPath, lang.sourceFilename, context.solutionSource)
+    override fun execute(context: TestExecutionContext): TestExecutionResult {
+        val slot = availableSlots.take()
+        return try {
+            executeInSlot(slot, context)
+        } finally {
+            availableSlots.put(slot)
+        }
+    }
 
-            if (!compile(boxId, boxPath, lang.compileCommand)) {
+    private fun executeInSlot(
+        slot: Int,
+        context: TestExecutionContext,
+    ): TestExecutionResult {
+        val compileBoxId = slot * 2
+        val runBoxId = slot * 2 + 1
+        val lang = context.language
+
+        if (lang.compileCommand.isNullOrBlank()) {
+            return runTests(runBoxId, context) { runBoxPath ->
+                commandRunner.writeFileToBox(runBoxPath, lang.sourceFilename, context.solutionSource)
+            }
+        }
+
+        return withBox(compileBoxId) { compileBoxPath ->
+            commandRunner.writeFileToBox(compileBoxPath, lang.sourceFilename, context.solutionSource)
+
+            if (!compile(compileBoxId, compileBoxPath, lang.compileCommand)) {
                 return@withBox TestExecutionResult(SubmissionVerdict.COMPILATION_ERROR)
             }
 
-            runTests(boxId, boxPath, context)
+            runTests(runBoxId, context) { runBoxPath ->
+                commandRunner.copyBoxContents(compileBoxPath, runBoxPath)
+            }
         } ?: TestExecutionResult(SubmissionVerdict.RUNTIME_ERROR)
+    }
 
     private fun compile(
         boxId: Int,
         boxPath: String,
-        command: String?,
+        command: String,
     ): Boolean {
-        if (command.isNullOrBlank()) return true
         val args =
-            listOf(
-                "--box-id=$boxId",
-                "--cg",
-                "--wall-time=30",
-                "--meta=$boxPath/compile_meta.txt",
-            ) + COMMON_RUN_ARGS + listOf("--run", "--") + command.trim().split("\\s+".toRegex())
+            buildList {
+                addAll(
+                    listOf(
+                        "--box-id=$boxId",
+                        "--cg",
+                        "--wall-time=30",
+                        "--meta=$boxPath/compile_meta.txt",
+                    ),
+                )
+                addAll(COMMON_RUN_ARGS)
+                addAll(listOf("--run", "--"))
+                addAll(command.trim().split("\\s+".toRegex()))
+            }
         return commandRunner.execute(args).exitCode == 0
     }
 
     private fun runTests(
         boxId: Int,
-        boxPath: String,
         context: TestExecutionContext,
+        prepareBox: (String) -> Unit,
     ): TestExecutionResult {
         val runCmd =
             context.language.runCommand
@@ -61,29 +91,35 @@ class IsolateTestExecutor(
         var maxMemoryKb = 0
 
         for ((index, test) in context.tests.withIndex()) {
-            val metaFile = "meta_$index.txt"
-            val args =
-                listOf(
-                    "--box-id=$boxId",
-                    "--cg",
-                    "--time=$timeLimitSec",
-                    "--wall-time=${timeLimitSec * 2}",
-                    "--cg-mem=$memoryLimitKb",
-                    "--meta=$boxPath/$metaFile",
-                ) + COMMON_RUN_ARGS + listOf("--run", "--") + runCmd
+            val verdict =
+                withBox(boxId) { boxPath ->
+                    prepareBox(boxPath)
 
-            val result = commandRunner.execute(args, stdin = test.input)
-            val meta =
-                commandRunner
-                    .readFileFromBox(boxPath, metaFile)
-                    ?.toString(Charsets.UTF_8)
-                    ?.let { IsolateMeta.parse(it) } ?: IsolateMeta()
+                    val metaFile = "meta_$index.txt"
+                    val args =
+                        listOf(
+                            "--box-id=$boxId",
+                            "--cg",
+                            "--time=$timeLimitSec",
+                            "--wall-time=${timeLimitSec * 2}",
+                            "--cg-mem=$memoryLimitKb",
+                            "--meta=$boxPath/$metaFile",
+                        ) + COMMON_RUN_ARGS + listOf("--run", "--") + runCmd
 
-            maxTimeMs = maxOf(maxTimeMs, (meta.time * 1000).toInt())
-            maxMemoryKb = maxOf(maxMemoryKb, meta.memoryKb)
+                    val result = commandRunner.execute(args, stdin = test.input)
+                    val meta =
+                        commandRunner
+                            .readFileFromBox(boxPath, metaFile)
+                            ?.toString(Charsets.UTF_8)
+                            ?.let { IsolateMeta.parse(it) } ?: IsolateMeta()
 
-            val verdict = resolveVerdict(meta, result.stdout, test.expectedOutput, memoryLimitKb)
-            if (verdict != null) {
+                    maxTimeMs = maxOf(maxTimeMs, (meta.time * 1000).toInt())
+                    maxMemoryKb = maxOf(maxMemoryKb, meta.memoryKb)
+
+                    resolveVerdict(meta, result.stdout, test.expectedOutput, memoryLimitKb) ?: SubmissionVerdict.OK
+                } ?: return TestExecutionResult(SubmissionVerdict.RUNTIME_ERROR)
+
+            if (verdict != SubmissionVerdict.OK) {
                 return TestExecutionResult(verdict, maxTimeMs, maxMemoryKb)
             }
         }
@@ -105,18 +141,16 @@ class IsolateTestExecutor(
             else -> null
         }
 
-    private inline fun <T> withBox(block: (Int, String) -> T): T? {
-        val boxId = availableBoxIds.take()
+    private inline fun <T> withBox(
+        boxId: Int,
+        block: (String) -> T,
+    ): T? {
+        val init = initBox(boxId)
+        if (init.exitCode != 0) return null
         return try {
-            val init = initBox(boxId)
-            if (init.exitCode != 0) return null
-            try {
-                block(boxId, init.stdout.trim())
-            } finally {
-                commandRunner.execute(listOf("--box-id=$boxId", "--cg", "--cleanup"))
-            }
+            block(init.stdout.trim())
         } finally {
-            availableBoxIds.put(boxId)
+            commandRunner.execute(listOf("--box-id=$boxId", "--cg", "--cleanup"))
         }
     }
 

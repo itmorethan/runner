@@ -23,7 +23,7 @@ class DockerIsolateCommandRunner(
         filename: String,
         content: ByteArray,
     ) {
-        val targetDir = if (boxPath.endsWith("/box")) boxPath else "$boxPath/box"
+        val targetDir = boxDir(boxPath)
         val process = ProcessBuilder("docker", "exec", "-i", containerName, "sh", "-c", "cat > '$targetDir/$filename'").start()
         process.outputStream.use { it.write(content) }
         check(process.awaitCompletion()) { "Timed out writing file to isolate box" }
@@ -38,4 +38,20 @@ class DockerIsolateCommandRunner(
         val bytes = CompletableFuture.supplyAsync { process.inputStream.use { it.readAllBytes() } }
         return if (process.awaitCompletion() && process.exitValue() == 0) bytes.get() else null
     }
+
+    override fun copyBoxContents(
+        sourceBoxPath: String,
+        targetBoxPath: String,
+    ) {
+        val src = boxDir(sourceBoxPath)
+        val dst = boxDir(targetBoxPath)
+        val result =
+            runCommand(
+                listOf("docker", "exec", containerName, "sh", "-c", "cp -a '$src/.' '$dst/' && chmod -R a+rX '$dst'"),
+                stdin = null,
+            )
+        check(result.exitCode == 0) { "Failed to copy files between isolate boxes: ${result.stderr}" }
+    }
+
+    private fun boxDir(boxPath: String) = if (boxPath.endsWith("/box")) boxPath else "$boxPath/box"
 }
