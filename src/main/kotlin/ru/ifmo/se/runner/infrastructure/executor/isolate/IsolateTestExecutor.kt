@@ -67,7 +67,7 @@ class IsolateTestExecutor(
                         "--cg",
                         "--wall-time=30",
                         "--meta=$boxPath/compile_meta.txt",
-                    )
+                    ),
                 )
                 addAll(COMMON_RUN_ARGS)
                 addAll(listOf("--run", "--"))
